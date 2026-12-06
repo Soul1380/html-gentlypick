@@ -90,10 +90,30 @@ async function collect(url, respectRobots = false, sources) {
 }
 function render(template,values){return template.replace(/\{\{(title|time|url|text)\}\}/g,(_,k)=>values[k]);}
 function day(d=new Date()){return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;}
+async function runImageTask(task) {
+  const result = await imageTasks.runImages(task, {
+    state, save, render, get, archiveImages, MEDIA: mediaDir(task, 'media'),
+    markIssue, robotsAllowed, borrowReader: loginSessions.borrow,
+  });
+  const options = imageTasks.options(task.imageOptions);
+  const rules = state.imageSiteDefaults ??= Object.create(null);
+  for (const item of result.batch.items) {
+    if (item.status !== '已保存' || !item.parentUrl) continue;
+    const { origin } = new URL(item.parentUrl);
+    rules[origin] = {
+      followDetails: options.followDetails,
+      render: options.render,
+      detailPath: options.detailPath,
+    };
+  }
+  if (result.batch.saved) save();
+  return result;
+}
+
 async function run(id) { return taskControl.run(id,()=>runCore(id)); }
 async function runCore(id) {
  const task=state.tasks.find(t=>t.id===id);if(!task)throw Error('任务不存在');if(running.has(id))throw Error('任务正在运行');running.add(id);const run={id:crypto.randomUUID(),taskId:id,taskName:task.name,prompt:task.prompt||'',startedAt:new Date().toISOString(),status:'运行中',reportIds:[]};state.runs.unshift(run);task.activeRunId=run.id;task.status='采集中';save();
- try { if(['comments','attachments'].includes(task.collectType))return await require('./collection-types.cjs').run(task,{state,save,render,get,robotsAllowed,directory:mediaDir(task,'attachments')});if(task.collectType==='video')return await videoTasks.runVideos(task,{downloadVideo:report=>videoDownload.download(report,{directory:mediaDir(task,'videos'),tools:path.join(ROOT,'tools'),save,height:task.videoOptions?.height||1080,cookieBrowser:task.videoOptions?.cookieBrowser||'',maxSizeMB:task.videoOptions?.maxSizeMB??500}),state,save,render,get,archiveImages,MEDIA:mediaDir(task,'media'),markIssue,robotsAllowed,borrowReader:loginSessions.borrow});if(task.collectType==='images')return await imageTasks.runImages(task,{state,save,render,get,archiveImages,MEDIA:mediaDir(task,'media'),markIssue,robotsAllowed,borrowReader:loginSessions.borrow});if(task.mode==='search'||task.depth?.enabled)return await runSearch(task);let result; for(let attempt=0;attempt<3;attempt++){try{result=await collect(task.url, task.respectRobots === true);break;}catch(e){if(attempt===2||/robots|HTTP 40[134]|仅支持/.test(e.message))throw e;await new Promise(r=>setTimeout(r,1000*(attempt+1)));}}
+ try { if(['comments','attachments'].includes(task.collectType))return await require('./collection-types.cjs').run(task,{state,save,render,get,robotsAllowed,directory:mediaDir(task,'attachments')});if(task.collectType==='video')return await videoTasks.runVideos(task,{downloadVideo:report=>videoDownload.download(report,{directory:mediaDir(task,'videos'),tools:path.join(ROOT,'tools'),save,height:task.videoOptions?.height||1080,cookieBrowser:task.videoOptions?.cookieBrowser||'',maxSizeMB:task.videoOptions?.maxSizeMB??500}),state,save,render,get,archiveImages,MEDIA:mediaDir(task,'media'),markIssue,robotsAllowed,borrowReader:loginSessions.borrow});if(task.collectType==='images')return await runImageTask(task);if(task.mode==='search'||task.depth?.enabled)return await runSearch(task);let result; for(let attempt=0;attempt<3;attempt++){try{result=await collect(task.url, task.respectRobots === true);break;}catch(e){if(attempt===2||/robots|HTTP 40[134]|仅支持/.test(e.message))throw e;await new Promise(r=>setTimeout(r,1000*(attempt+1)));}}
  const hash=crypto.createHash('sha256').update(result.title+'\n'+result.text+'\n'+JSON.stringify(result.images||[])+(result.blocks?.length?'\n'+JSON.stringify(result.blocks):'')).digest('hex');task.lastRun=new Date().toISOString();task.error='';
  if(hash===task.hash){task.status='无变化';return {unchanged:true};}
  const images=await archiveImages(result.images,result.url,mediaDir(task,'media'),desktopBridge.active()?desktopBridge.reader([result.url]).fetchImage:undefined);
@@ -103,11 +123,154 @@ async function runCore(id) {
 async function runSearch(task){return runBatch(task,{get:async url=>{const isSearx=task.searchEngine==='searxng'&&url.startsWith(search.searxUrl(task.searxUrl,'').split('?')[0]);const page=isSearx?await get(url):desktopBridge.active()?await desktopBridge.page(url):await get(url);if(!isSearx&&!new URL(url).hostname.endsWith('bing.com')){const kind=adapters.problem(page.text,page.status);if(kind){markIssue(url,kind,'发现入口需要浏览器验证、登录或访问授权');throw Error('此网站需要专用适配：'+kind);}const active=adapters.match(state.siteAdapters,page.url);if(active&&active.kind!=='article')page.galleryCandidate=true;if(!active&&/<script/i.test(page.text)&&/id=["'](?:root|app|__next)["']/i.test(page.text)&&!search.links(page.text,page.url).length){markIssue(url,'method','动态入口没有可用链接，需要专用搜索适配');throw Error('动态页面尚无搜索适配方法');}}return page;},collect,archiveImages,MEDIA:mediaDir(task,'media'),state,save,render,capturePageVideos});}
 function tick(now=new Date()){const today=day(now),hm=String(now.getHours()).padStart(2,'0')+':'+String(now.getMinutes()).padStart(2,'0');for(const t of state.tasks){if(t.enabled&&t.time<=hm&&t.lastScheduledDay!==today&&!running.has(t.id)){t.lastScheduledDay=today;save();run(t.id).catch(()=>{});}}}
 async function body(req,limit=100000){let text='';for await(const c of req){text+=c;if(text.length>limit)throw Error('提交内容过大');}return JSON.parse(text||'{}');}
-function taskInput(data){if(!String(data.name||'').trim())throw Error('请填写任务名称');if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(data.time||''))throw Error('请选择有效时间');const template=String(data.template||DEFAULT_TEMPLATE);if(template.length>20000)throw Error('模板过长');if(/\{\{(?!title\}\}|time\}\}|url\}\}|text\}\})/.test(template))throw Error('模板仅支持 title、time、url、text 四个字段');const mode=['comments','attachments'].includes(data.collectType)?'url':data.mode==='search'?'search':'url';const searchEngine=data.searchEngine==='searxng'?'searxng':'bing';const searxUrl=String(data.searxUrl||'').trim();if(mode==='search'&&searchEngine==='searxng')search.searxUrl(searxUrl,'test');const depth=depthInput(data.depth),collectType=['images','video','comments','attachments'].includes(data.collectType)?data.collectType:'article',videoOptions=videoTasks.options(data.videoOptions),imageOptions=imageTasks.options(data.imageOptions);let sources=[],prompt=String(data.prompt||'').trim().slice(0,500),maxResults=10;if(mode==='search'){prompt=String(data.prompt||'').trim();if(!prompt||prompt.length>500||!search.terms(prompt).length)throw Error('请填写具体搜索主题，最多500字');const raw=Array.isArray(data.sources)?data.sources:String(data.sources||'').split(/\r?\n/);sources=[...new Set(raw.map(x=>String(x).trim()).filter(Boolean).map(urlOf))];if(!sources.length||sources.length>5)throw Error('请填写1至5个网站地址，每行一个');maxResults=Number(data.maxResults||10);if(!Number.isInteger(maxResults)||maxResults<1||maxResults>30)throw Error('每次摘录数量应为1至30');}return {aiSearch:{expand:data.aiSearch?.expand===true,filter:data.aiSearch?.filter===true},pageVideos:data.pageVideos===true,searchEngine,searxUrl,analysisOptions:collectType==='article'?(()=>{const {enabled,categoryId,metricIds,instruction,mode}=analysis.config(state,data.analysisOptions||{});return {enabled,categoryId,metricIds,instruction,mode};})():{enabled:false},collectType,collectionOptions:require('./collection-types.cjs').options(data.collectionOptions),videoOptions,imageOptions,depth,mode,prompt,sources,maxResults,name:String(data.name).trim().slice(0,100),url:mode==='search'?sources[0]:urlOf(String(data.url||'').trim()),time:data.time,enabled:!!data.enabled,respectRobots:data.respectRobots===true,template};}
+function taskInput(data){if(!String(data.name||'').trim())throw Error('请填写任务名称');if(!/^([01]\d|2[0-3]):[0-5]\d$/.test(data.time||''))throw Error('请选择有效时间');const template=String(data.template||DEFAULT_TEMPLATE);if(template.length>20000)throw Error('模板过长');if(/\{\{(?!title\}\}|time\}\}|url\}\}|text\}\})/.test(template))throw Error('模板仅支持 title、time、url、text 四个字段');const mode=['comments','attachments'].includes(data.collectType)?'url':data.mode==='search'?'search':'url';const searchEngine=data.searchEngine==='searxng'?'searxng':'bing';const searxUrl=String(data.searxUrl||'').trim();if(mode==='search'&&searchEngine==='searxng')search.searxUrl(searxUrl,'test');const depth=depthInput(data.depth),collectType=['images','video','comments','attachments'].includes(data.collectType)?data.collectType:'article',videoOptions=videoTasks.options(data.videoOptions),imageOptions=imageTasks.options(data.imageOptions);let sources=[],prompt=String(data.prompt||'').trim().slice(0,500),maxResults=10;if(mode==='search'){prompt=String(data.prompt||'').trim();if(!prompt||prompt.length>500||(!search.terms(prompt).length&&!(collectType==='images'&&/[\p{L}\p{N}]/u.test(prompt))))throw Error('请填写具体搜索主题，最多500字');const raw=Array.isArray(data.sources)?data.sources:String(data.sources||'').split(/\r?\n/);sources=[...new Set(raw.map(x=>String(x).trim()).filter(Boolean).map(urlOf))];if(!sources.length||sources.length>5)throw Error('请填写1至5个网站地址，每行一个');maxResults=Number(data.maxResults||10);if(!Number.isInteger(maxResults)||maxResults<1||maxResults>30)throw Error('每次摘录数量应为1至30');}return {aiSearch:{expand:data.aiSearch?.expand===true,filter:data.aiSearch?.filter===true},pageVideos:data.pageVideos===true,searchEngine,searxUrl,analysisOptions:collectType==='article'?(()=>{const {enabled,categoryId,metricIds,instruction,mode}=analysis.config(state,data.analysisOptions||{});return {enabled,categoryId,metricIds,instruction,mode};})():{enabled:false},collectType,collectionOptions:require('./collection-types.cjs').options(data.collectionOptions),videoOptions,imageOptions,depth,mode,prompt,sources,maxResults,name:String(data.name).trim().slice(0,100),url:mode==='search'?sources[0]:urlOf(String(data.url||'').trim()),time:data.time,enabled:!!data.enabled,respectRobots:data.respectRobots===true,template};}
+function createTask(input) {
+  const task = { id: crypto.randomUUID(), ...taskInput(input), status: '待运行' };
+  state.tasks.push(task);
+  try { save(); }
+  catch (error) {
+    state.tasks.pop();
+    throw error;
+  }
+  return task;
+}
+
+const webuiImages = require('./webui-images.cjs');
+const webuiConfig = path.join(path.dirname(DATA), 'webui-access.json');
+let webuiListener;
+let webuiSettings;
+let webuiError = '';
+let webuiChanging = false;
+
+function saveWebuiSettings(settings) {
+  fs.mkdirSync(path.dirname(webuiConfig), { recursive: true });
+  const temporary = webuiConfig + '.tmp';
+  fs.writeFileSync(temporary, JSON.stringify(settings), { mode: 0o600 });
+  fs.renameSync(temporary, webuiConfig);
+  webuiSettings = settings;
+}
+
+function getWebuiSettings() {
+  if (webuiSettings) return webuiSettings;
+  if (fs.existsSync(webuiConfig)) {
+    const stored = JSON.parse(fs.readFileSync(webuiConfig, 'utf8'));
+    if (typeof stored.token !== 'string' || !stored.token) throw Error('无法读取 WebUI 接入令牌');
+    return webuiSettings = { token: stored.token, enabled: stored.enabled !== false };
+  }
+  saveWebuiSettings({ token: crypto.randomBytes(24).toString('hex'), enabled: false });
+  return webuiSettings;
+}
+
+function webuiStatus() {
+  return { endpoint: webuiImages.endpoint, enabled: !!webuiListener?.listening, error: webuiError, token: getWebuiSettings().token };
+}
+
+function submitWebuiImageTask(url, { mode, query, maxDetails, scrollRounds }) {
+  const isHuabanPin = /(^|\.)huaban\.com$/i.test(url.hostname) && /^\/pins\/\d+/.test(url.pathname);
+  const rule = state.imageSiteDefaults?.[url.origin];
+  const isBaiduImages = url.hostname === 'image.baidu.com';
+  if (mode === 'search' && isBaiduImages) {
+    url.pathname = '/search/index';
+    url.searchParams.set('tn', 'baiduimage');
+    url.searchParams.set('word', query.trim());
+  }
+  const source = mode === 'search' && url.hostname === 'stock.adobe.com' &&
+    url.pathname === '/' && !url.searchParams.has('k')
+    ? 'https://stock.adobe.com/search?k={{query}}' : url.href;
+  const task = createTask({
+    name: 'Gemma 图片采集 · ' + url.hostname,
+    collectType: 'images',
+    mode,
+    url: source,
+    ...(mode === 'search' ? { prompt: query, sources: [source] } : {}),
+    time: '09:00',
+    enabled: false,
+    imageOptions: {
+      maxDetails,
+      scrollRounds,
+      imagesPerDetail: 1,
+      followDetails: !isHuabanPin && (rule?.followDetails ?? !isBaiduImages),
+      render: rule?.render,
+      detailPath: rule?.detailPath,
+    },
+  });
+  run(task.id).catch(() => {});
+  return task.id;
+}
+
+function submitWebuiVideoTask(url, { mode, maxVideos, height, query }) {
+  const task = createTask({
+    name: 'Gemma 视频摘录 · ' + url.hostname,
+    collectType: 'video',
+    mode,
+    url: url.href,
+    ...(mode === 'search' ? { prompt: query, sources: [url.href] } : {}),
+    time: '09:00',
+    enabled: false,
+    videoOptions: { downloadVideo: true, maxVideos, height, maxSizeMB: 6 * 1024 },
+  });
+  run(task.id).catch(() => {});
+  return task.id;
+}
+
+async function startWebui() {
+  const listener = webuiImages.createListener(() => webuiSettings.token, undefined, submitWebuiImageTask, submitWebuiVideoTask);
+  const address = new URL(webuiImages.endpoint);
+  await new Promise((resolve, reject) => {
+    listener.once('error', reject);
+    listener.listen(Number(address.port), address.hostname, resolve);
+  });
+  listener.removeAllListeners('error');
+  listener.on('error', error => { webuiError = error.message; });
+  return listener;
+}
+
+async function configureWebui(input) {
+  if (webuiChanging) throw Error('正在更新 WebUI 设置');
+  webuiChanging = true;
+  try {
+    const settings = getWebuiSettings();
+    if (input.rotate === true) {
+      saveWebuiSettings({ ...settings, token: crypto.randomBytes(24).toString('hex') });
+      return webuiStatus();
+    }
+    if (typeof input.enabled !== 'boolean') throw Error('请选择开启或关闭');
+
+    if (input.enabled && !webuiListener?.listening) {
+      const listener = await startWebui();
+      try {
+        saveWebuiSettings({ ...settings, enabled: true });
+      } catch (error) {
+        listener.close();
+        listener.closeAllConnections();
+        throw error;
+      }
+      webuiListener = listener;
+    } else if (!input.enabled) {
+      saveWebuiSettings({ ...settings, enabled: false });
+      if (webuiListener) {
+        webuiListener.close();
+        webuiListener.closeAllConnections();
+        webuiListener = undefined;
+      }
+    }
+    webuiError = '';
+    return webuiStatus();
+  } finally { webuiChanging = false; }
+}
+
+let recyclingArchive = false;
 const server=http.createServer(async(req,res)=>{
  const send=(status,obj)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(obj));};
  try{const u=new URL(req.url,'http://localhost');const host=req.headers.host||'';if(!/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host))return send(403,{error:'仅允许本机访问'});
  if(req.method!=='GET'&&req.headers.origin&&req.headers.origin!==`http://${host}`)return send(403,{error:'拒绝跨站请求'});
+ if(u.pathname==='/api/webui/settings'){
+   if(req.method==='GET')return send(200,webuiStatus());
+   if(req.method==='PUT'){
+     if(req.headers.origin!==`http://${host}`)return send(403,{error:'需要本机页面操作'});
+     return send(200,await configureWebui(await body(req,4096)));
+   }
+ }
  if(u.pathname.startsWith('/video-lab/')){req.url=req.url.slice('/video-lab'.length);return require('./video-analysis/handler.cjs').emit('request',req,res)}
  if(req.method==='GET'&&u.pathname==='/api/local-models/device')return send(200,require('./device-profile.cjs').inspect());
  if(req.method==='GET'&&u.pathname==='/api/local-models/catalog'){const profile=require('./device-profile.cjs').inspect(),catalog=require('./local-model-catalog.cjs');return send(200,{...catalog,deepseek:catalog.deepseek.map(m=>({...m,recommended:m.quant===profile.recommended.deepseek})),whisper:catalog.whisper.map(m=>({...m,recommended:m.model===profile.recommended.whisper}))});}
@@ -136,7 +299,7 @@ const server=http.createServer(async(req,res)=>{
  }
 
  if(req.method==='GET'&&/^\/tutorial-assets\/[a-z0-9-]+\.png$/.test(u.pathname)){const file=path.join(ROOT,u.pathname.slice(1));if(!fs.existsSync(file))return send(404,{error:'图片不存在'});res.writeHead(200,{'Content-Type':'image/png','X-Content-Type-Options':'nosniff'});return fs.createReadStream(file).pipe(res)}
- if(req.method==='GET'&&['/tutorial.js','/ui-scrollbars.js','/ui-components.js','/ui-selection.js','/workspace-actions.js','/ui-workflows.js','/local-environment.js','/library-ui.js','/workspace-ui.js','/adapters-ui.js','/analysis-ui.js','/modern-ui.js','/boot-host.js','/folder-picker.js'].includes(u.pathname)){res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});return res.end(fs.readFileSync(path.join(ROOT,u.pathname.slice(1))));}
+ if(req.method==='GET'&&['/tutorial.js','/ui-scrollbars.js','/ui-components.js','/ui-selection.js','/workspace-actions.js','/archive-storage-ui.js','/ui-workflows.js','/local-environment.js','/library-ui.js','/workspace-ui.js','/adapters-ui.js','/analysis-ui.js','/modern-ui.js','/boot-host.js','/folder-picker.js'].includes(u.pathname)){res.writeHead(200,{'Content-Type':'text/javascript; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});return res.end(fs.readFileSync(path.join(ROOT,u.pathname.slice(1))));}
  if(req.method==='GET'&&/^\/report-samples\/(brief|compare|trend|data)\.png$/.test(u.pathname)){const file=path.join(ROOT,u.pathname.slice(1));if(!fs.existsSync(file))return send(404,{error:'样张暂不可用'});res.writeHead(200,{'Content-Type':'image/png','Cache-Control':'no-cache','X-Content-Type-Options':'nosniff'});return fs.createReadStream(file).pipe(res);}
  if(req.method==='GET'&&u.pathname==='/boot.html'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});return res.end(fs.readFileSync(path.join(ROOT,'boot.html')));}
  if(req.method==='GET'&&u.pathname==='/tutorial.html'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});return res.end(fs.readFileSync(path.join(ROOT,'tutorial.html')));}
@@ -148,6 +311,22 @@ const server=http.createServer(async(req,res)=>{
  if(u.pathname.startsWith('/api/desktop/')){if(!process.env.EXCERPT_DESKTOP_TOKEN||req.headers['x-desktop-token']!==process.env.EXCERPT_DESKTOP_TOKEN)return send(403,{error:'需要桌面会话授权'});if(req.method==='POST'&&u.pathname==='/api/desktop/page-size'){const input=await body(req);if(input.requestId&&!desktopBridge.has(input.requestId))throw Error('任务读取已结束');await pageRead.check(Number(input.bytes)||0,String(input.url||''),{},desktopBridge.signal(input.requestId));return send(200,{ok:true});}if(req.method==='GET'&&u.pathname==='/api/desktop/commands')return send(200,{command:desktopBridge.poll()});if(req.method==='POST'&&u.pathname==='/api/desktop/result'){desktopBridge.complete(await body(req,Infinity));return send(200,{ok:true});}if(req.method==='POST'&&u.pathname==='/api/desktop/import'){const input=await body(req,Infinity),t=state.tasks.find(t=>t.id===input.taskId);if(!t)throw Error('请先选择任务');const url=urlOf(input.url),extracted=extract(String(input.html||''),url);if(!extracted.text.trim())throw Error('当前页面没有可摘录正文');const report={id:crypto.randomUUID(),taskId:t.id,taskName:t.name,title:extracted.title,url,time:new Date().toISOString(),text:extracted.text,blocks:extracted.blocks||[],template:t.template,method:'desktop-browser',images:await archiveImages(extracted.images,url,mediaDir(t,'media'),desktopBridge.reader([url]).fetchImage)};report.content=render(t.template,{...report,time:new Date(report.time).toLocaleString('zh-CN')});state.reports.unshift(report);save();return send(201,{title:report.title});}return send(404,{error:'桌面接口不存在'});}
  if(req.method==='PUT'&&u.pathname==='/api/page-read/settings'){const input=await body(req);for(const key of ['warnMB','limitMB'])if(!Number.isFinite(input[key])||input[key]<1||input[key]>4096)throw Error('请输入1至4096 MB');state.pageReadSettings={warnMB:input.warnMB,limitMB:input.limitMB,enforceLimit:input.enforceLimit===true};save();return send(200,{ok:true});}
  if(req.method==='POST'&&u.pathname==='/api/page-read/decision'){const input=await body(req);pageRead.decide(input.id,input.continue);return send(200,{ok:true});}
+ if (req.method === 'POST' && u.pathname === '/api/archive/storage/recycle') {
+   if (req.headers.origin !== `http://${host}`) return send(403,{error:'需要本机页面操作'});
+   const input = await body(req);
+   if (running.size || videoDownload.hasActiveDownloads()) return send(409,{error:'请先等待采集和下载完成'});
+   if (recyclingArchive) return send(409,{error:'正在清理，请稍候'});
+   recyclingArchive = true;
+   try {
+     const result = await require('./archive-storage.cjs').recycleArchiveFiles(state,mediaFile,input.ids);
+     let removed = 0;
+     if (input.removeReports === true && result.reportIds.length) {
+       removed = require('./report-clear.cjs').clear(state,{ids:result.reportIds},{running,save,activeDownloads:videoDownload.hasActiveDownloads()}).removed;
+     }
+     return send(200,{count:result.recycled.length,bytes:result.bytes,failed:result.failed,removed});
+   } finally { recyclingArchive = false; }
+ }
+ if(req.method==='GET'&&u.pathname==='/api/archive/storage')return send(200,await require('./archive-storage.cjs').scanArchiveStorage(state,mediaFile));
  if(req.method==='GET'&&u.pathname==='/api/state'){reportCounts.recount(state,running);return send(200,{appVersion:currentAppVersion(),desktopBrowser:desktopBridge.active(),acceptedReportIds:state.reports.filter(r=>reportCounts.accepted(r,state.tasks)).map(r=>r.id),...state,aiSettings:ai.publicConfig(state),aiPresets:ai.presets,analysisMethods:catalog.methods,pageReadPrompts:pageRead.list(),running:[...running],defaultTemplate:DEFAULT_TEMPLATE,preferenceCloud:pref.cloud(state),sharedAvailable:!!pref.hub(),adapterServiceAvailable:!!adapters.service(),loginSessions:loginSessions.status(),adapterServiceKind:adapters.service()&&['localhost','127.0.0.1'].includes(new URL(adapters.service()).hostname)?'local':'remote',timezone:Intl.DateTimeFormat().resolvedOptions().timeZone});}
  if(req.method==='PUT'&&u.pathname==='/api/ai/settings'){const result=ai.update(state,await body(req));save();return send(200,result);}
  if(req.method==='POST'&&u.pathname==='/api/ai/test'){if(state.aiTest?.status==='测试中')throw Error('接口测试正在进行');if(!ai.publicConfig(state).ready)throw Error('请先保存完整的AI设置');const test=state.aiTest={id:crypto.randomUUID(),status:'测试中',startedAt:new Date().toISOString(),events:[]};const event=e=>{test.telemetry={...test.telemetry,...e};if(e.stage!=='receiving')test.events.push(e);};ai.completion(state,[{role:'user',content:'Return JSON only: {"ok":true}'}],{onEvent:event}).then(r=>{test.status='成功';test.reply=r.text.slice(0,500);test.model=r.model;test.finishedAt=new Date().toISOString();save();}).catch(e=>{test.status='失败';test.error=e.message;test.finishedAt=new Date().toISOString();save();});return send(202,{started:true});}
@@ -168,7 +347,7 @@ const server=http.createServer(async(req,res)=>{
  if(req.method==='DELETE'&&u.pathname==='/api/preferences/history'){state.preferenceHistory=[];state.wordStats={};state.wordPairs={};save();return send(200,{ok:true});}
  if(req.method==='GET'&&u.pathname==='/api/preferences/suggestions'){const prompt=(u.searchParams.get('q')||'').slice(0,500);let shared=[],error='';if(state.preferences.sharedEnabled)try{const result=await pref.hubRequest('/suggestions?q='+encodeURIComponent(search.terms(prompt).join(' ')));shared=Array.isArray(result.suggestions)?result.suggestions.filter(x=>typeof x.term==='string').slice(0,15).map(x=>({term:x.term.slice(0,80),count:Number(x.count)||0})):[];}catch(e){error=e.message;}return send(200,{personal:pref.suggestions(state,prompt),shared,error});}
  if(req.method==='PUT'&&u.pathname==='/api/library'){const input=await body(req);state.library=library.validate(input.topics);save();return send(200,{topics:state.library});}
- if(req.method==='POST'&&u.pathname==='/api/tasks'){const input=taskInput(await body(req));const t={id:crypto.randomUUID(),...input,status:'待运行'};state.tasks.push(t);save();return send(201,t);}
+ if(req.method==='POST'&&u.pathname==='/api/tasks'){return send(201,createTask(await body(req)));}
  const imported=u.pathname.match(/^\/api\/tasks\/([\w-]+)\/import$/);
  if(req.method==='POST'&&imported){const t=state.tasks.find(x=>x.id===imported[1]);if(!t)return send(404,{error:'任务不存在'});if(running.has(t.id))throw Error('请等待采集结束后导入');const input=await body(req);if(typeof input.text!=='string'||!input.text.trim())throw Error('请粘贴文章正文');if(input.text.length>60000)throw Error('正文最多支持60000字');const title=String(input.title||t.name).trim().slice(0,300),text=input.text.trim();const hash=crypto.createHash('sha256').update(title+'\n'+text+'\n'+t.template).digest('hex');if(hash===t.manualHash)return send(200,{unchanged:true});const report={id:crypto.randomUUID(),taskId:t.id,taskName:t.name,title,url:t.url,time:new Date().toISOString(),text,template:t.template,method:'manual'};report.content=render(t.template,{...report,time:new Date(report.time).toLocaleString('zh-CN',{hour12:false})});state.reports.unshift(report);t.manualHash=hash;t.lastImport=report.time;save();return send(201,{report});}
  const loginMatch=u.pathname.match(/^\/api\/tasks\/([\w-]+)\/(login|continue|close-login)$/);if(req.method==='POST'&&loginMatch){const t=state.tasks.find(x=>x.id===loginMatch[1]);if(!t||!['images','video'].includes(t.collectType))throw Error('请先选择图片或视频采集任务');if(running.has(t.id))throw Error('任务正在运行');if(loginMatch[2]==='login')return send(200,await loginSessions.open(t));if(loginMatch[2]==='close-login'){await loginSessions.close(t.id);return send(200,{ok:true});}loginSessions.ready(t);run(t.id).catch(()=>{});return send(202,{started:true});}
@@ -179,5 +358,13 @@ const server=http.createServer(async(req,res)=>{
  }catch(e){send(400,{error:e.message});}
 });
 if(require.main===module){if(localAdapterService){const child=require('node:child_process').spawn(process.execPath,[path.join(ROOT,'adapter-service.cjs')],{windowsHide:true,stdio:'ignore',env:{...process.env,ADAPTER_SERVICE_HOST:'127.0.0.1',ADAPTER_SERVICE_PORT:process.env.ADAPTER_SERVICE_PORT||'3921',ADAPTER_SERVICE_DATA:path.join(path.dirname(DATA),'adapter-service-data.json')}});child.on('error',e=>console.log('配套适配服务未启动：'+e.message));process.on('exit',()=>child.kill());process.on('SIGINT',()=>process.exit(0));process.on('SIGTERM',()=>process.exit(0));}const port=Number(process.env.PORT)||3817;server.on('error',e=>{console.error('启动失败：'+e.message);process.exitCode=1;});server.listen(port,'127.0.0.1',()=>{const url='http://127.0.0.1:'+port;ollamaRuntime.ensure().catch(()=>{});console.log('网页摘录已启动：'+url);console.log('请保持此窗口打开，每日任务按电脑本地时间执行。');if(process.env.EXCERPT_OPEN==='1'&&process.platform==='win32')require('node:child_process').execFile('rundll32.exe',['url.dll,FileProtocolHandler',url],{windowsHide:true},err=>{if(err)console.log('请在浏览器中打开上面的地址。');});tick();setInterval(tick,15000);const sync=()=>{if(adapters.service()&&state.adapterSettings.autoUpdate!==false)syncSiteAdapters().catch(e=>{state.adapterSettings.syncError=e.message;save();});};sync();setInterval(sync,15*60*1000);});}
+if (require.main === module && fs.existsSync(webuiConfig)) {
+  try {
+    if (getWebuiSettings().enabled) configureWebui({ enabled: true }).catch(error => { webuiError = error.message; });
+  } catch {
+    webuiError = '无法读取 WebUI 接入配置';
+  }
+}
+server.on('close', () => { webuiListener?.close(); webuiListener?.closeAllConnections(); });
 module.exports={server,extract,robotsAllowed,render,taskInput,tick,run,state,day};
 

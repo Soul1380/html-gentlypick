@@ -11,6 +11,25 @@ $('fillTask').onclick=()=>{const d=draft();if(!d.name||!d.query){GPUI.message('�
 $('copyDemo').onclick=async()=>{const d=draft();try{await navigator.clipboard.writeText('任务名称：'+d.name+'\n'+(d.mode==='search'?'搜索主题：':'文章链接：')+d.query+(d.mode==='search'?'\n网站范围：'+d.source:''));GPUI.message('已复制，可以粘贴到任务设置中')}catch{GPUI.message('复制失败，可直接选中上面的示例内容复制')}};
 document.querySelectorAll('[data-help-action]').forEach(b=>b.onclick=()=>action(b.dataset.helpAction));
 document.querySelectorAll('[data-image]').forEach(b=>b.onclick=()=>{const image=document.createElement('img');image.src='/tutorial-assets/'+b.dataset.image+'.png';image.alt=b.querySelector('img').alt;image.className='tutorial-zoom';const d=GPUI.dialog({title:'操作图 · 点击返回继续阅读',body:image});d.showModal()});
-function updateCurrent(){const visible=chapters.filter(c=>!c.hidden),edge=document.querySelector('.guide-nav').getBoundingClientRect().bottom+24;let current=visible[0];for(const c of visible){if(c.getBoundingClientRect().top<=edge)current=c;else break}document.querySelectorAll('.guide-nav a').forEach(a=>a.classList.toggle('active',!!current&&a.hash==='#'+current.id))}let navQueued=false;window.addEventListener('scroll',()=>{if(navQueued)return;navQueued=true;requestAnimationFrame(()=>{navQueued=false;updateCurrent()})},{passive:true});window.addEventListener('resize',updateCurrent);updateCurrent();
+function updateCurrent() {
+  const visible = chapters.filter(chapter => !chapter.hidden);
+  const edge = document.querySelector('.guide-nav').getBoundingClientRect().bottom + 24;
+  const scroller = document.scrollingElement;
+  const atBottom = scroller.scrollTop > 0 &&
+    scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop <= 2;
+  let current = visible[0];
+  for (const chapter of visible) {
+    if (chapter.getBoundingClientRect().top > edge) break;
+    current = chapter;
+  }
+  if (atBottom) current = visible.at(-1);
+  document.querySelectorAll('.guide-nav a').forEach(link => {
+    const active = link.hash === '#' + current?.id;
+    link.classList.toggle('active', active);
+    if (active) link.setAttribute('aria-current', 'location');
+    else link.removeAttribute('aria-current');
+  });
+}
+let navQueued=false;window.addEventListener('scroll',()=>{if(navQueued)return;navQueued=true;requestAnimationFrame(()=>{navQueued=false;updateCurrent()})},{passive:true});window.addEventListener('resize',updateCurrent);updateCurrent();
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!document.querySelector('dialog[open]')){e.preventDefault();action('back')}});
 })();
