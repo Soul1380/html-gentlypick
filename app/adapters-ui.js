@@ -5,3 +5,31 @@ async function probeSite(event,url){event?.preventDefault();const target=url||$(
 function retryIssue(index){probeSite(null,data.siteIssues[index].url);}
 async function submitSiteIssue(index){const issue=data.siteIssues[index];if(!confirm('将此公开网址（可能包含搜索词）及失败类型提交到已配置的适配服务器？\n'+issue.url))return;try{const result=await api('/api/adapters/issues/'+issue.id+'/submit','POST');await load();message(result.uploadError?'提交失败：'+result.uploadError:'已提交，服务器状态：'+result.serverStatus);}catch(e){message(e.message);}}
 function exportSiteIssues(){const url=URL.createObjectURL(new Blob([JSON.stringify({exportedAt:new Date().toISOString(),issues:data.siteIssues||[]},null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='网站适配问题清单.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+function collectionRulesPanel() {
+  const rules = [
+    ['花瓣 · 主题页、画板、作品页', '图片', '主题和画板按作品卡片采集。单个作品链接直接采集该作品。', '主题页已实测入库，站内关键词搜索仍待验证。'],
+    ['百度图片 · 搜索结果页', '图片', '浏览器渲染后直接采集列表图。WebUI 可用站点首页加关键词。', '曾实测入库。新版的最近复测出现素材下载失败。'],
+    ['Adobe Stock · 搜索结果页', '图片', '从关键词生成搜索页，地区跳转后校验关键词，从素材卡片保存公开预览图和详情地址。', '模拟流程通过，实站返回 HTTP 403。'],
+    ['YouTube · 播放页', '视频', '内置下载器读取信息和下载，默认使用本机 7897 代理。', '已实测完整下载。'],
+    ['哔哩哔哩 · 播放页、番剧和搜索', '视频', '识别普通视频和番剧播放页。主题搜索使用 B 站搜索入口。', '内置规则，结果和下载受页面可访问性影响。'],
+    ['MANA · 搜索结果和作品页', '视频', '浏览器渲染，打开作品卡片，从播放器读取视频源。', '“数字交互”搜索已实测摘录并下载。'],
+    ['Blender Studio · 课程视频', '视频', '通过视频提取器读取课程视频。', '已实测信息入库。'],
+    ['Blender Video · PeerTube 播放页', '视频', '识别 /w/ 和 /videos/watch/ 播放页。', '已实测信息入库。'],
+    ['视频文件直链', '视频', '指定 URL 时识别 MP4、WebM、MOV、M4V、MKV 或服务器的 video/* 内容类型。', 'MDN MP4 已实测下载并校验。'],
+    ['通用网页', '图片、视频', '图片按当前任务的列表或详情页设置采集。视频按播放页或列表链接识别。', '不同站点的页面结构会影响结果。'],
+  ];
+  const learned = Object.entries(data.imageSiteDefaults || {}).map(([origin, rule]) => [
+    origin,
+    rule.followDetails ? '详情页' : '列表直采',
+    rule.render ? '浏览器渲染' : '静态读取',
+    rule.detailPath || '自动识别',
+  ]);
+  const table = (head, rows) => `<div class="table-wrap"><table><thead><tr>${head.map(value =>
+    '<th scope="col">' + esc(value) + '</th>').join('')}</tr></thead><tbody>${rows.map(row =>
+    '<tr>' + row.map(value => '<td>' + esc(value) + '</td>').join('') + '</tr>').join('')}</tbody></table></div>`;
+  return `<section class="card"><h3>采集规则清单</h3>
+    <details><summary>内置规则与验证结果 · ${rules.length}</summary>${table(['站点或入口','类型','采集方式','验证结果'], rules)}</details>
+    <details><summary>本机记住的图片规则 · ${learned.length}</summary>
+    ${learned.length ? table(['网站','图片来源','读取方式','详情路径'], learned) : '<p class="muted">图片采集成功后会在这里显示站点规则。</p>'}</details>
+  </section>`;
+}
