@@ -130,9 +130,17 @@ function createListener(token, extractImages = pageImages, submitImageTask, subm
           if (mode === 'search' && (typeof query !== 'string' || !query.trim() || query.length > 500)) throw Error('搜索模式需要填写最多 500 字的 query');
           taskOptions = { mode, maxVideos: max_videos, height, query };
         } else if (imageTask) {
-          const { query = '', max_details, scroll_rounds = 1, max_images = 5 } = input;
+          const { max_details, scroll_rounds = 1, max_images = 5 } = input;
+          const baiduWeb = ['baidu.com', 'www.baidu.com'].includes(url.hostname);
+          const baiduSearchPage = baiduWeb && /^\/s\/?$/.test(url.pathname);
+          const query = typeof input.query === 'string' && input.query.trim()
+            ? input.query : (baiduSearchPage ? url.searchParams.get('wd') || '' : input.query ?? '');
           const stockSearch = url.hostname === 'stock.adobe.com' && typeof query === 'string' && query.trim();
-          const mode = input.mode ?? (stockSearch ? 'search' : 'url');
+          const baiduHomepage = baiduWeb && url.pathname === '/';
+          const baiduImageSearch = (baiduHomepage || baiduSearchPage || url.hostname === 'image.baidu.com') &&
+            typeof query === 'string' && query.trim() && !url.searchParams.get('word');
+          if (baiduWeb && baiduImageSearch) url = new URL('https://image.baidu.com/');
+          const mode = baiduImageSearch ? 'search' : (input.mode ?? (stockSearch ? 'search' : 'url'));
           if (!['url', 'search'].includes(mode)) throw Error('mode 必须为 url 或 search');
           if (mode === 'search' && (typeof query !== 'string' || !query.trim() || query.length > 500)) throw Error('搜索模式需要填写最多 500 字的 query');
           const maxDetails = max_details === undefined ? max_images : max_details;
@@ -151,7 +159,7 @@ function createListener(token, extractImages = pageImages, submitImageTask, subm
       }
       try {
         if (submitting) {
-          if (imageTask && url.hostname === 'stock.adobe.com') {
+          if (imageTask && ['stock.adobe.com', 'image.baidu.com'].includes(url.hostname)) {
             const addresses = await lookup(url.hostname, { family: 4, all: true });
             if (!addresses.length || addresses.some(({ address }) => blocked.check(address))) {
               throw Error('网页地址必须指向公网');

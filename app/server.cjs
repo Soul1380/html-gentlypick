@@ -172,6 +172,8 @@ function submitWebuiImageTask(url, { mode, query, maxDetails, scrollRounds }) {
   if (mode === 'search' && isBaiduImages) {
     url.pathname = '/search/index';
     url.searchParams.set('tn', 'baiduimage');
+    url.searchParams.set('fm', 'result');
+    url.searchParams.set('ie', 'utf-8');
     url.searchParams.set('word', query.trim());
   }
   const source = mode === 'search' && url.hostname === 'stock.adobe.com' &&

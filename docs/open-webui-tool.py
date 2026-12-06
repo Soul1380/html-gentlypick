@@ -1,6 +1,6 @@
 """
 title: 轻摘网页配图
-version: 1.5.0
+version: 1.5.1
 """
 
 from urllib.parse import quote, urlsplit, urlunsplit
@@ -61,6 +61,8 @@ class Tools:
         """提交轻摘图片任务。只告知任务 ID 和提交提示，无需轮询。
 
         :param url: 公开图片页面或搜索来源。Adobe Stock 可用 https://stock.adobe.com/，已有搜索结果链接也可直接传入。
+        百度图片请用 https://image.baidu.com/ 并传 query，或直接传带 word 的图片结果页。
+
         :param max_images: 兼容参数，未填 max_details 时使用，范围 1 至 20。
         :param mode: url 为指定页面，search 为指定网站按主题搜索。Adobe Stock 提供 query 时可省略。
         :param max_details: 最多打开的详情页数，范围 1 至 100。列表直采时为图片数量上限。
